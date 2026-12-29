@@ -1,0 +1,74 @@
+# Pushing a tag such as v0.1.1 publishes that version. See "Releasing" in the README.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Check the version
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: The tag, both apps and the release notes must agree
+        run: |
+          for app in app wear; do
+            grep -qF "versionName = \"${GITHUB_REF_NAME#v}\"" "$app/build.gradle.kts" || { echo "::error::$app/build.gradle.kts isn't version ${GITHUB_REF_NAME#v}"; exit 1; }
+          done
+          test -s "docs/releases/$GITHUB_REF_NAME.md" || { echo "::error::docs/releases/$GITHUB_REF_NAME.md is missing"; exit 1; }
+
+  build:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  # Only this job can read the signing key. It runs no Gradle and no project code, and waits for approval.
+  publish:
+    name: Sign and publish
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: docs/releases
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned
+          path: unsigned
+      - name: Sign
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+          SIGNING_PASSWORD: ${{ secrets.SIGNING_PASSWORD }}
+          # The certificate every release must have, or phones refuse the update.
+          CERTIFICATE: 240d5ac05d19eae8aa4576adc495cf8efe84fba2a9e0219ab34cad793db5ff2f
+        run: |
+          test -n "$SIGNING_KEY" && test -n "$SIGNING_PASSWORD" || { echo "::error::The signing secrets are missing from the release environment"; exit 1; }
+          key="$RUNNER_TEMP/key.p12"
+          trap 'rm -f "$key"' EXIT
+          (umask 077; printf %s "$SIGNING_KEY" | base64 -d > "$key")
+          tools="$ANDROID_HOME/build-tools/37.0.0"
+          mkdir signed
+          for apk in dawnstep-phone.apk dawnstep-watch.apk; do
+            "$tools/apksigner" sign --ks "$key" --ks-type PKCS12 --ks-key-alias dawnstep --ks-pass env:SIGNING_PASSWORD \
+              --v1-signing-enabled false --v4-signing-enabled false --out "signed/$apk" "unsigned/$apk"
+            "$tools/apksigner" verify --print-certs "signed/$apk" | grep -qF "certificate SHA-256 digest: $CERTIFICATE" || { echo "::error::$apk has the wrong signature"; exit 1; }
+            "$tools/zipalign" -c -P 16 4 "signed/$apk"
+          done
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" signed/*.apk --verify-tag --title "Dawnstep ${GITHUB_REF_NAME#v}" \
+            --notes-file "docs/releases/$GITHUB_REF_NAME.md"

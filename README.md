@@ -139,6 +139,16 @@ and logs of failures go to `build/check`.
 Emulators can't test real walking with a phone and watch together, how the buzz feels while asleep, or Samsung's battery management
 overnight.
 
+### Releasing
+
+GitHub runs the logic tests and builds both apps on every push. It can't run the emulator tests, so run `./gradlew dawnstepCheck` first.
+To publish a version:
+
+1. Raise `versionCode` and `versionName` in both `app/build.gradle.kts` and `wear/build.gradle.kts`.
+2. Describe what changed in `docs/releases/v0.1.1.md`, named after the version.
+3. Commit, then push a tag: `git tag -a v0.1.1 -m "Dawnstep 0.1.1" && git push origin main v0.1.1`.
+4. Approve the **Release** run on the repo's **Actions** page. It then signs both apps and publishes them.
+
 ## License
 
 [MIT](LICENSE)
