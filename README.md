@@ -115,3 +115,7 @@ and logs of failures go to `build/check`.
 
 Emulators can't test real walking with a phone and watch together, how the buzz feels while asleep, or Samsung's battery management
 overnight.
+
+## License
+
+[MIT](LICENSE)
