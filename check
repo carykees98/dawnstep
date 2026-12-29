@@ -13,7 +13,7 @@ from xml.etree import ElementTree
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 OUT = f"{ROOT}/build/check"  # screenshots and logs of failures
-PKG = "dev.getup.alarm"
+PKG = "com.carykees.dawnstep"
 PORTS = [5580, 5582, 5584]
 # Google apps that keep a fresh emulator busy.
 UNNEEDED = ["com.google.android.googlequicksearchbox", "com.google.android.youtube", "com.google.android.apps.youtube.music",
@@ -169,11 +169,11 @@ def allow(d):
 # --- Tests that run inside the app ----------------------------------------------------------------------------------
 
 def instrument(d, label, app, tests, classes=None):
-    d.sh(f"pm uninstall {PKG}; pm uninstall {PKG}.test; pm uninstall dev.getup.watch.test")
+    d.sh(f"pm uninstall {PKG}; pm uninstall {PKG}.test; pm uninstall com.carykees.dawnstep.watch.test")
     d.install(app)
     d.install(tests)
     allow(d)
-    runner = re.search(r"instrumentation:(\S+)", d.sh("pm list instrumentation | grep getup"))[1]
+    runner = re.search(r"instrumentation:(\S+)", d.sh("pm list instrumentation | grep dawnstep"))[1]
     pick = f"-e class {classes} " if classes else ""
     p = subprocess.Popen([f"{SDK}/platform-tools/adb.exe", "-s", d.serial, "shell", f"am instrument -w -r {pick}{runner}"],
                          stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
@@ -342,7 +342,8 @@ def real_devices():
     phone, watch = kinds["phone"], kinds["watch"]
 
     def planned():
-        return set(re.findall(r'name="(\d+)"', phone.sh(f"run-as {PKG} cat /data/user_de/0/{PKG}/shared_prefs/due.xml")))
+        """When Android will set off each of the app's alarms. Works for release builds too, whose files adb can't read."""
+        return set(re.findall(r"Alarm\{\S+ type 0 origWhen (\d+) [^\n]*" + re.escape(PKG) + r"\}", phone.sh("dumpsys alarm")))
 
     def sevens():
         return sum(n[0] == "7:00 AM" for n in watch.nodes())
@@ -356,7 +357,7 @@ def real_devices():
         except AssertionError as e:
             report("devices: " + name, f"{e}. Look in the app for a leftover 7:00 AM alarm", time.time() - began)
 
-    watch.sh(f"input keyevent 224; am force-stop {PKG}; am start -W -n {PKG}/dev.getup.watch.WatchActivity")
+    watch.sh(f"input keyevent 224; am force-stop {PKG}; am start -W -n {PKG}/com.carykees.dawnstep.watch.WatchActivity")
     until("the watch app", lambda: watch.shows("Alarms"), 15)
     if sevens():
         sys.exit("You have a 7:00 AM alarm yourself, which this test could confuse with its own. Nothing was changed.")

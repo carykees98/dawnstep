@@ -34,7 +34,7 @@
             android:launchMode="singleInstance"
             android:screenOrientation="portrait"
             android:showWhenLocked="true"
-            android:taskAffinity="dev.getup.alarm.ring"
+            android:taskAffinity="com.carykees.dawnstep.ring"
             android:turnScreenOn="true" />
         <service
             android:name=".RingService"
@@ -44,8 +44,8 @@
         <service android:name=".WatchListener" android:exported="true">
             <intent-filter>
                 <action android:name="com.google.android.gms.wearable.MESSAGE_RECEIVED" />
-                <data android:scheme="wear" android:host="*" android:path="/getup/asleep" />
-                <data android:scheme="wear" android:host="*" android:path="/getup/edit" />
+                <data android:scheme="wear" android:host="*" android:path="/dawnstep/asleep" />
+                <data android:scheme="wear" android:host="*" android:path="/dawnstep/edit" />
             </intent-filter>
         </service>
         <receiver

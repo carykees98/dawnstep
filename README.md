@@ -58,23 +58,31 @@ The puzzle and the sound are set on the phone. If the watch is off your wrist or
 
 ## Install
 
-You need Android 14 or later on the phone, and Wear OS 5 or later on the watch. To build, you need JDK 21 and the Android SDK,
-with its location in `local.properties` as `sdk.dir=...`.
+You need Android 14 or later. For the watch app, which is optional, you need Wear OS 5 or later.
+
+**On the phone**
+
+1. Download `dawnstep-phone.apk` from the [latest release](https://github.com/carykees98/dawnstep/releases/latest) and open it. Android
+   will ask you to allow installs from your browser. Samsung's **Auto Blocker** may also need to be off while you install.
+2. In Dawnstep, open **Settings** (the sliders icon) and turn on everything in the first group.
+3. On a Samsung phone, check that Dawnstep isn't listed under **Settings → Battery → Background usage limits** as a sleeping app.
+4. Tap **Test alarm** to try it. Only a test has an **End test** button.
+
+Step counting has only been tuned on one person's walk so far. **Keep a second alarm as a backup** until you trust it. To silence the
+alarm you have to be able to walk, so it isn't suitable if some mornings you can't.
+
+**On the watch**
+
+A watch can't open downloaded apps by itself, so this part needs a computer with
+[adb](https://developer.android.com/tools/releases/platform-tools). Turn on developer options and wireless debugging on the watch, and pair it
+as described in [Google's guide](https://developer.android.com/training/wearables/get-started/debugging). Then download `dawnstep-watch.apk` and run:
 
 ```sh
-./gradlew :app:assembleDebug :wear:assembleDebug
-adb devices   # shows the names to use below
-adb -s PHONE install -r app/build/outputs/apk/debug/app-debug.apk
-adb -s WATCH install -r wear/build/outputs/apk/debug/wear-debug.apk
+adb -s WATCH-ADDRESS install dawnstep-watch.apk
 ```
 
-Then, on the phone:
-
-1. Open **Settings** in the app (the sliders icon) and turn on everything in the first group.
-2. On a Samsung phone, check that Dawnstep isn't listed under **Settings → Battery → Background usage limits** as a sleeping app.
-3. Tap **Test alarm** to try it. Only a test has an **End test** button.
-
-Keep a second alarm as a backup until you trust it on your own phone.
+Install both apps from the same release, or they can't talk to each other. To update, install the newer version over the old one. Your
+alarms are kept.
 
 ## Privacy
 
@@ -92,6 +100,17 @@ your own watch, through Google Play services.
 Phones' built-in step detectors can miss steps when the phone is held flat to be read, so Dawnstep counts them itself from the
 accelerometer. It looks for the body's up-and-down bounce together with the sideways sway that hand-bouncing lacks. It was tuned on
 recordings of real walks and real attempts to cheat, which are in `core/src/test/resources` and are replayed by the tests.
+
+### Building
+
+You need JDK 21 and the Android SDK, with its location in `local.properties` as `sdk.dir=...`.
+
+```sh
+./gradlew :app:assembleDebug :wear:assembleDebug
+```
+
+Debug builds are signed with your own debug key, so they can't be installed over a release. Release builds are signed only if
+`~/.dawnstep/signing.properties` exists, with `file`, `alias` and `password`.
 
 ### Tests
 

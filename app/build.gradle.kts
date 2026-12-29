@@ -1,18 +1,32 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
     id("com.google.devtools.ksp")
 }
 android {
-    namespace = "dev.getup.alarm"
+    namespace = "com.carykees.dawnstep"
     compileSdk { version = release(37) { minorApiLevel = 2 } }
     defaultConfig {
-        applicationId = "dev.getup.alarm"
+        applicationId = "com.carykees.dawnstep"
         minSdk = 34
         targetSdk = 36
         versionCode = 1
-        versionName = "0.1"
+        versionName = "0.1.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+    // The key lives outside the project, so it can't be published by accident. Without it, release builds are unsigned.
+    val signing = file("${System.getProperty("user.home")}/.dawnstep/signing.properties")
+    if (signing.exists()) {
+        val key = Properties().apply { signing.inputStream().use(::load) }
+        signingConfigs.create("release") {
+            storeFile = signing.resolveSibling(key.getProperty("file"))
+            storePassword = key.getProperty("password")
+            keyAlias = key.getProperty("alias")
+            keyPassword = key.getProperty("password")
+        }
+        buildTypes.getByName("release").signingConfig = signingConfigs.getByName("release")
     }
     buildFeatures { compose = true }
     // The recorded walks, to replay through the real alarm.
