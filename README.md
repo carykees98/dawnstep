@@ -1,28 +1,117 @@
+<div align="center">
+
+<img src="docs/logo.svg" width="112" alt="Dawnstep logo: a clock with walking legs">
+
 # Dawnstep
 
-An Android alarm that only stops once you have got up, walked and solved puzzles. A Galaxy Watch app confirms the walking,
-checks that you stay up, and can edit alarms.
+**An Android alarm that only stops once you're out of bed and walking.**
 
-- `core`: the rules (schedule, puzzles, step counting, watch messages), without Android
-- `app`: the phone app
-- `wear`: the watch app
+<img src="docs/list.png" width="190" alt="The alarm list, with the time until the next alarm at the top">
+<img src="docs/edit.png" width="190" alt="Editing an alarm: time, days, puzzle and sound">
+<img src="docs/walk.png" width="190" alt="The alarm ringing: three steps to go">
+<img src="docs/tiles.png" width="190" alt="The memory tiles puzzle">
 
-## Testing
+</div>
 
-    ./check            everything, on emulators; never touches your phone or watch
-    ./check --fast     logic tests and build checks only
-    ./check --keep     leaves the emulators running, so the next run starts sooner
-    ./check --devices  the link between the real phone and watch: adds an alarm on the watch and deletes it again
+There is no snooze. To silence the alarm you walk 15 steps and solve a puzzle, three times over. A Galaxy Watch, if you
+wear one, checks that you're really walking, and rings the alarm again if you go back to bed.
 
-Runs in WSL, using the Android SDK installed on Windows. Screenshots and logs of failures go to `build/check`.
+I built it for my own phone and watch: a Galaxy S24 Ultra and a Galaxy Watch 7. It isn't on the Play Store.
+
+## How it works
+
+1. **It rings**, over the lock screen, at 70% volume or more, even in silent mode or with alarms allowed in Do Not Disturb.
+2. **You walk 15 steps**, holding the phone so you can read it. The puzzle doesn't exist until the walk is done.
+3. **You solve the puzzle**: math (easy, medium or hard) or repeating a pattern of tiles. A mistake gets you a new one.
+   The sound is softer while you walk and solve, and returns to full if you stop for 20 seconds.
+4. **Do that three times** and it goes quiet.
+5. **Stay up.** For the next 15 minutes the watch checks that you keep moving. If you lie still for about five minutes, the
+   alarm starts over.
+
+## What doesn't work as a way out
+
+- Back, Home, or turning the volume down
+- Closing or updating the app, or restarting the phone, even before it's unlocked
+- Switching the phone off: an alarm missed by less than an hour rings when it's back on
+- Bouncing or shaking the phone in bed
+- Deleting the alarm from the watch while it rings
+
+**Force stop** in Android's settings does silence it, until you next open the app. Moving the phone and your watch arm
+together convincingly enough can also fool the step counter. The stay-up check is there for that.
+
+If the motion sensor stops working, the alarm offers ten hard math problems in place of the walking.
+
+## On the watch
+
+<img src="docs/watch.png" width="190" align="right" alt="Editing an alarm on the watch">
+
+The watch app is optional. With it, the watch:
+
+- buzzes along with the alarm
+- confirms that your arm is moving as it does in a walk, so bouncing the phone in one hand doesn't count
+- checks that you stay up afterwards
+- lets you add and delete alarms, switch them on and off, and change their time and days
+
+The puzzle and the sound are set on the phone. If the watch is off your wrist or out of reach, the phone decides alone.
+
+<br clear="right">
+
+## Install
+
+You need Android 14 or later on the phone, and Wear OS 5 or later on the watch. To build, you need JDK 21 and the Android SDK,
+with its location in `local.properties` as `sdk.dir=...`.
+
+```sh
+./gradlew :app:assembleDebug :wear:assembleDebug
+adb devices   # shows the names to use below
+adb -s PHONE install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s WATCH install -r wear/build/outputs/apk/debug/wear-debug.apk
+```
+
+Then, on the phone:
+
+1. Open **Settings** in the app (the sliders icon) and turn on everything in the first group.
+2. On a Samsung phone, check that Dawnstep isn't listed under **Settings → Battery → Background usage limits** as a sleeping app.
+3. Tap **Test alarm** to try it. Only a test has an **End test** button.
+
+Keep a second alarm as a backup until you trust it on your own phone.
+
+## Privacy
+
+The app has no account, ads or analytics, and doesn't ask for internet access. Alarms are stored on the phone and shared only with
+your own watch, through Google Play services.
+
+## Development
+
+| Folder | What's in it |
+|---|---|
+| `core` | The rules, without Android: schedule, puzzles, step counting, watch messages |
+| `app` | The phone app |
+| `wear` | The watch app |
+
+Phones' built-in step detectors can miss steps when the phone is held flat to be read, so Dawnstep counts them itself from the
+accelerometer. It looks for the body's up-and-down bounce together with the sideways sway that hand-bouncing lacks. It was tuned on
+recordings of real walks and real attempts to cheat, which are in `core/src/test/resources` and are replayed by the tests.
+
+### Tests
+
+```sh
+./check            # everything, on emulators; never touches your phone or watch
+./check --fast     # logic tests and build checks only
+./check --keep     # leaves the emulators running, so the next run starts sooner
+./check --devices  # the link between a real phone and watch: adds an alarm on the watch and deletes it again
+```
+
+A full run takes about four minutes. The script is written for WSL, with the Android SDK and an emulator on Windows. Screenshots
+and logs of failures go to `build/check`.
 
 | Tests | Where | What they cover |
 |---|---|---|
-| logic | `core/src/test` | schedule and daylight saving, puzzles, recorded walks and cheats, watch messages |
-| alarms | `app/src/androidTest` | adding, changing and deleting alarms, on the phone and from the watch |
-| ringing | `app/src/androidTest` | whole mornings, every way to try to silence it, sound, recorded walks through the real alarm |
-| watch | `wear/src/androidTest` | the watch's screens with a pretend phone, buzzing, stay-up check |
-| restarts | `check` | killed, force-stopped, updated, rebooted, switched off, locked and in deep sleep |
+| logic | `core/src/test` | Schedule and daylight saving, puzzles, recorded walks and cheats, watch messages |
+| alarms | `app/src/androidTest` | Adding, changing and deleting alarms, on the phone and from the watch |
+| ringing | `app/src/androidTest` | Whole mornings, ways to try to silence it, sound, recorded walks through the real alarm |
+| watch | `wear/src/androidTest` | The watch's screens with a pretend phone, buzzing, the stay-up check |
+| restarts | `check` | Killed, force-stopped, updated, restarted, switched off, locked and in deep sleep |
 
-Not covered, as emulators can't do it: real walking with the phone and watch together, how the watch's buzz feels while asleep,
-and Samsung's own battery management overnight.
+Emulators can't test real walking with a phone and watch together, how the buzz feels while asleep, or Samsung's battery management
+overnight.
