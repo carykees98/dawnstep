@@ -1,6 +1,6 @@
 <div align="center">
 
-<img src="docs/logo.svg" width="112" alt="Dawnstep logo: a clock with walking legs">
+<img src="docs/logo.svg" width="112" alt="Dawnstep logo: a clock rising like the sun">
 
 # Dawnstep
 
@@ -120,6 +120,10 @@ Debug builds are signed with your own debug key, so they can't be installed over
 ./check --keep     # leaves the emulators running, so the next run starts sooner
 ./check --devices  # the link between a real phone and watch: adds an alarm on the watch and deletes it again
 ```
+
+`./gradlew dawnstepCheck` does the same as `./check`, and `./gradlew :core:test` runs only the logic tests. Gradle's own
+`connectedAndroidTest` is switched off: it runs on whatever is connected and then uninstalls the app, which would erase the alarms on a
+real phone.
 
 A full run takes about four minutes. The script is written for WSL, with the Android SDK and an emulator on Windows. Screenshots
 and logs of failures go to `build/check`.

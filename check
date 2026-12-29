@@ -2,6 +2,8 @@
 """Tests the alarm app.
 
   ./check            everything, on emulators; never touches your phone or watch
+  ./gradlew dawnstepCheck does the same as ./check.
+
   ./check --fast     only the logic tests and the build checks
   ./check --keep     like ./check, but leaves the emulators running so the next run starts sooner
   ./check --devices  only the link between your real phone and watch: adds an alarm on the watch
@@ -57,6 +59,7 @@ def until(what, value, seconds=20, every=0.3):
 class Device:
     def __init__(self, serial):
         self.serial = serial
+        self.wake = ""  # run before reading the screen
 
     def adb(self, *args, timeout=60, binary=False):
         r = subprocess.run([f"{SDK}/platform-tools/adb.exe", "-s", self.serial, *args], stdin=subprocess.DEVNULL,
@@ -79,7 +82,7 @@ class Device:
 
     def nodes(self):
         """(text, description, left, top, right, bottom) of everything on screen; empty if the screen can't be read just now."""
-        self.sh("rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml")
+        self.sh(self.wake + "rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml")
         try:
             tree = ElementTree.fromstring(self.sh("cat /data/local/tmp/ui.xml"))
         except ElementTree.ParseError:
@@ -340,6 +343,7 @@ def real_devices():
     if set(kinds) != {"phone", "watch"}:
         sys.exit(f"Need your phone and watch connected to adb; found: {', '.join(kinds) or 'nothing'}.")
     phone, watch = kinds["phone"], kinds["watch"]
+    watch.wake = "input keyevent 224; "  # a real watch dims within seconds, then leaves the app
 
     def planned():
         """When Android will set off each of the app's alarms. Works for release builds too, whose files adb can't read."""
@@ -396,8 +400,10 @@ def gradle(*tasks):
 
 def logic_and_build():
     began = time.time()
-    code, out = gradle(":core:test", ":app:lintDebug", ":wear:lintDebug", ":app:assembleDebug", ":wear:assembleDebug",
-                       ":app:assembleDebugAndroidTest", ":wear:assembleDebugAndroidTest")
+    # ./gradlew dawnstepCheck has already run these
+    code, out = (0, "") if os.environ.get("DAWNSTEP_BUILT") else gradle(
+        ":core:test", ":app:lintDebug", ":wear:lintDebug", ":app:assembleDebug", ":wear:assembleDebug",
+        ":app:assembleDebugAndroidTest", ":wear:assembleDebugAndroidTest")
     count = sum(int(re.search(r'tests="(\d+)"', open(f).read())[1]) for f in glob.glob(f"{ROOT}/core/build/test-results/test/*.xml"))
     if code:
         print(out)
