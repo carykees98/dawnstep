@@ -1,0 +1,465 @@
+#!/usr/bin/env python3
+"""Tests the alarm app.
+
+  ./check            everything, on emulators; never touches your phone or watch
+  ./check --fast     only the logic tests and the build checks
+  ./check --keep     like ./check, but leaves the emulators running so the next run starts sooner
+  ./check --devices  only the link between your real phone and watch: adds an alarm on the watch
+                     and deletes it again. Needs both connected to adb and the watch unlocked.
+"""
+import datetime, fcntl, glob, os, re, subprocess, sys, threading, time
+from concurrent.futures import ThreadPoolExecutor
+from xml.etree import ElementTree
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+OUT = f"{ROOT}/build/check"  # screenshots and logs of failures
+PKG = "dev.getup.alarm"
+PORTS = [5580, 5582, 5584]
+# Google apps that keep a fresh emulator busy.
+UNNEEDED = ["com.google.android.googlequicksearchbox", "com.google.android.youtube", "com.google.android.apps.youtube.music",
+            "com.google.android.apps.photos", "com.google.android.apps.docs", "com.google.android.apps.maps", "com.google.android.apps.messaging",
+            "com.google.android.apps.wellbeing", "com.google.android.calendar", "com.google.android.gm", "com.android.chrome"]
+PHONE_APK = "app/build/outputs/apk/debug/app-debug.apk"
+PHONE_TESTS = "app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk"
+WATCH_APK = "wear/build/outputs/apk/debug/wear-debug.apk"
+WATCH_TESTS = "wear/build/outputs/apk/androidTest/debug/wear-debug-androidTest.apk"
+
+
+def windows_sdk():
+    """The emulator runs on Windows, as the Android SDK there has the system images."""
+    found = [os.environ["ANDROID_WIN_SDK"]] if "ANDROID_WIN_SDK" in os.environ else glob.glob("/mnt/c/Users/*/AppData/Local/Android/Sdk")
+    if not found:
+        sys.exit("No Android SDK found on Windows. Set ANDROID_WIN_SDK to its folder.")
+    return found[0]
+
+
+SDK = windows_sdk()
+results, lock, starting = [], threading.Lock(), threading.Lock()
+
+
+def report(name, error=None, seconds=0.0):
+    with lock:
+        results.append((name, error))
+        print(f"  {'FAIL' if error else 'ok  '} {name} ({seconds:.0f} s)" + (f"\n         {error}" if error else ""), flush=True)
+
+
+def until(what, value, seconds=20, every=0.3):
+    end = time.time() + seconds
+    while True:
+        v = value()
+        if v:
+            return v
+        if time.time() > end:
+            raise AssertionError(f"waited {seconds} s for {what}")
+        time.sleep(every)
+
+
+class Device:
+    def __init__(self, serial):
+        self.serial = serial
+
+    def adb(self, *args, timeout=60, binary=False):
+        r = subprocess.run([f"{SDK}/platform-tools/adb.exe", "-s", self.serial, *args], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=timeout)
+        return r.stdout if binary else r.stdout.decode(errors="replace").replace("\r", "")
+
+    def sh(self, command, **kw):
+        return self.adb("shell", command, **kw).strip()
+
+    def install(self, apk):
+        path = subprocess.check_output(["wslpath", "-w", f"{ROOT}/{apk}"], text=True).strip()
+        out = self.adb("install", "-r", "-g", path, timeout=120)
+        assert "Success" in out, f"couldn't install {apk}: {out.strip()}"
+
+    def booted(self):
+        try:
+            return self.sh("getprop sys.boot_completed", timeout=10) == "1" and "package:" in self.sh("pm path android", timeout=10)
+        except subprocess.TimeoutExpired:
+            return False
+
+    def nodes(self):
+        """(text, description, left, top, right, bottom) of everything on screen; empty if the screen can't be read just now."""
+        self.sh("rm -f /data/local/tmp/ui.xml; uiautomator dump /data/local/tmp/ui.xml")
+        try:
+            tree = ElementTree.fromstring(self.sh("cat /data/local/tmp/ui.xml"))
+        except ElementTree.ParseError:
+            return []
+        return [(n.get("text"), n.get("content-desc"), *re.findall(r"\d+", n.get("bounds"))) for n in tree.iter("node")]
+
+    def shows(self, text):
+        return any(text in (n[0], n[1]) for n in self.nodes())
+
+    def tap(self, text):
+        def hit():
+            return next((n for n in self.nodes() if text in (n[0], n[1])), None)
+        _, _, l, t, r, b = until(f'"{text}" on screen', hit, 20)
+        self.sh(f"input tap {(int(l) + int(r)) // 2} {(int(t) + int(b)) // 2}")
+
+    def evidence(self, name):
+        os.makedirs(OUT, exist_ok=True)
+        try:
+            with open(f"{OUT}/{name}.png", "wb") as f:
+                f.write(self.adb("exec-out", "screencap", "-p", binary=True))
+            with open(f"{OUT}/{name}.log", "w") as f:
+                f.write(self.adb("logcat", "-d", "-t", "3000") + "\n--- audio\n" + self.sh("dumpsys audio"))
+        except subprocess.TimeoutExpired:
+            print("  note: the emulator stopped answering, so there is no screenshot or log")
+
+
+# --- Emulators -------------------------------------------------------------------------------------------------------
+
+def start_emulator(port):
+    """Returns the device and whether we started it. Read-only: nothing the tests do is kept."""
+    d = Device(f"emulator-{port}")
+    if d.booted():
+        return d, False
+    avds = [a for a in subprocess.check_output([f"{SDK}/emulator/emulator.exe", "-list-avds"], text=True, stdin=subprocess.DEVNULL).split() if a and "INFO" not in a]
+    avd = os.environ.get("AVD") or next((a for a in avds if not a.startswith("Copy")), None)
+    if not avd:
+        sys.exit("No emulator found. Create a phone with a 'Google APIs' image in Android Studio.")
+    os.makedirs(OUT, exist_ok=True)
+    command = [f"{SDK}/emulator/emulator.exe", "-avd", avd, "-port", str(port), "-read-only", "-no-window", "-no-snapshot",
+               "-no-boot-anim", "-no-audio", "-gpu", "swiftshader_indirect", "-memory", "4096", "-cores", "6"]
+    # One at a time: emulators opening the same image at the same moment lock each other out and quit.
+    with starting:
+        for attempt in range(3):
+            with open(f"{OUT}/emulator-{port}.log", "w") as log:
+                p = subprocess.Popen(command, cwd=f"{SDK}/emulator", stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+            try:
+                until(f"emulator {port} to come up", lambda: p.poll() is not None or d.adb("get-state").strip() == "device", 40, 1)
+            except AssertionError:
+                pass
+            if d.adb("get-state").strip() == "device":
+                break
+            p.kill()
+            time.sleep(3)
+        else:
+            raise AssertionError(f"it didn't start; see build/check/emulator-{port}.log")
+    try:
+        until(f"emulator {port} to start", d.booted, 120, 1)
+    except AssertionError:
+        d.adb("emu", "kill")
+        raise
+    d.sh("; ".join(f"pm disable-user {app}" for app in UNNEEDED))
+    calm = [0]
+
+    def settled():
+        a, b = ([int(n) for n in line.split()[1:]] for line in d.sh("head -1 /proc/stat; sleep 1; head -1 /proc/stat").split("\n"))
+        idle = (b[3] - a[3]) / max(1, sum(b) - sum(a))
+        calm[0] = calm[0] + 1 if idle > 0.8 else 0
+        return calm[0] >= 3
+    try:
+        until("the emulator to settle", settled, 90, 0)  # a new start is busy for a while, which makes everything late
+    except AssertionError:
+        print(f"  note: emulator {port} is still busy, so tests may run slowly")
+    return d, True
+
+
+def prepare(d):
+    d.sh("settings put global auto_time 0; settings put global auto_time_zone 0; cmd alarm set-timezone America/New_York;"
+         "settings put system time_12_24 12; settings put system screen_off_timeout 1800000; settings put secure show_ime_with_hard_keyboard 0;"
+         "for s in window_animation_scale transition_animation_scale animator_duration_scale; do settings put global $s 0; done;"  # no graphics card here
+         "input keyevent 224; wm dismiss-keyguard; svc power stayon true")
+
+
+def allow(d):
+    d.sh(f"pm grant {PKG} android.permission.POST_NOTIFICATIONS; dumpsys deviceidle whitelist +{PKG}; appops set {PKG} USE_FULL_SCREEN_INTENT allow")
+
+
+# --- Tests that run inside the app ----------------------------------------------------------------------------------
+
+def instrument(d, label, app, tests, classes=None):
+    d.sh(f"pm uninstall {PKG}; pm uninstall {PKG}.test; pm uninstall dev.getup.watch.test")
+    d.install(app)
+    d.install(tests)
+    allow(d)
+    runner = re.search(r"instrumentation:(\S+)", d.sh("pm list instrumentation | grep getup"))[1]
+    pick = f"-e class {classes} " if classes else ""
+    p = subprocess.Popen([f"{SDK}/platform-tools/adb.exe", "-s", d.serial, "shell", f"am instrument -w -r {pick}{runner}"],
+                         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    watchdog = threading.Timer(420, p.kill)
+    watchdog.start()
+    fields, stack, began, seen, planned, everything = {}, "", time.time(), 0, None, []
+    for line in p.stdout:
+        line = line.rstrip()
+        everything.append(line)
+        if m := re.match(r"INSTRUMENTATION_STATUS: (\w+)=(.*)", line):
+            key, fields[m[1]] = m[1], m[2]
+            planned = int(fields.get("numtests", 0))
+        elif m := re.match(r"INSTRUMENTATION_STATUS_CODE: (-?\d+)", line):
+            name = f"{label}: {fields.get('test')}"
+            if m[1] == "1":
+                began = time.time()
+            else:
+                seen += 1
+                error = None if m[1] == "0" else (fields.get("stack") or "failed").split("\n")[0]
+                report(name, error, time.time() - began)
+                if error:
+                    d.evidence(f"{label}-{fields.get('test')}".replace(" ", "-"))
+            fields = {}
+    watchdog.cancel()
+    # A crash of the app ends the run early; missing tests must not look like passed ones.
+    if not planned or seen != planned:
+        os.makedirs(OUT, exist_ok=True)
+        with open(f"{OUT}/{label.replace(' ', '-')}-output.txt", "w") as f:
+            f.write("\n".join(everything))
+        d.evidence(label.replace(" ", "-"))
+        report(f"{label}: all tests ran", f"only {seen} of {planned or '?'} finished; see build/check")
+
+
+# --- Tests from outside: things that end or freeze the app ----------------------------------------------------------
+
+class Restarts:
+    """The alarm has to survive everything here, so these can't run inside the app itself."""
+
+    def __init__(self, d):
+        self.d = d
+
+    def clock(self, hour, minute, second, days=0):
+        now = datetime.datetime.fromtimestamp(int(self.d.sh("date +%s")), ZONE)
+        at = (now + datetime.timedelta(days=days)).replace(hour=hour, minute=minute, second=second, microsecond=0)
+        self.d.sh(f"cmd alarm set-time {int(at.timestamp() * 1000)}")
+        time.sleep(0.7)
+
+    def sounding(self):
+        return any("usage=USAGE_ALARM" in l and "state:started" in l for l in self.d.sh("dumpsys audio").split("\n") if "AudioPlaybackConfiguration" in l)
+
+    def in_front(self):
+        return "RingActivity" in self.d.sh("dumpsys window | grep mCurrentFocus")
+
+    def pid(self):
+        return self.d.sh(f"pidof {PKG}")
+
+    def alarm_at_seven(self):
+        d = self.d
+        d.sh(f"input keyevent 3; am force-stop {PKG}; pm clear {PKG}")
+        time.sleep(3)  # Android clears up closed screens a second later, and would take a newly opened app with them
+        allow(d)
+        self.clock(6, 0, 0, days=1)
+        d.sh(f"input keyevent 224; wm dismiss-keyguard; am start -n {PKG}/.MainActivity")
+        d.tap("Add alarm")
+        d.tap("Save")
+        until("the alarm to be planned", lambda: PKG in d.sh("dumpsys alarm | grep -A3 'Next alarm clock information'") or "7:00" in str(d.nodes()), 10)
+
+    def ringing_at_seven(self):
+        self.alarm_at_seven()
+        self.d.sh("input keyevent 3")
+        self.clock(6, 59, 57)
+        until("the alarm to go off", self.sounding, 25)
+
+    def reboot(self):
+        self.d.adb("reboot")
+        time.sleep(4)
+        until("the phone to restart", self.d.booted, 120, 1)
+
+    def test_locked_and_asleep(self):
+        """A PIN-locked phone in its deepest sleep still rings, with the puzzle over the lock screen."""
+        d = self.d
+        self.alarm_at_seven()
+        try:
+            d.sh("locksettings set-pin 1234")
+            d.sh("svc power stayon false; input keyevent 223; dumpsys battery unplug")
+            self.clock(6, 59, 50)
+            d.sh("dumpsys deviceidle force-idle deep")
+            until("the alarm to go off", self.sounding, 25)
+            until("the puzzle over the lock screen", self.in_front, 10)
+            assert "Awake" in d.sh("dumpsys power | grep mWakefulness="), "the screen stayed dark"
+        finally:
+            d.sh("locksettings clear --old 1234; dumpsys deviceidle unforce; dumpsys battery reset; svc power stayon true; wm dismiss-keyguard")
+
+    def test_killed_while_ringing(self):
+        """Android killing the app doesn't end the alarm."""
+        self.ringing_at_seven()
+        old = self.pid()
+        self.d.sh(f"run-as {PKG} kill -9 {old}")
+        until("a new start", lambda: self.pid() not in ("", old), 20)
+        until("the sound to return", self.sounding, 20)
+
+    def test_force_stopped_while_ringing(self):
+        """After Force stop, opening the app leads straight back to the alarm."""
+        self.ringing_at_seven()
+        self.d.sh(f"am force-stop {PKG}")
+        until("silence", lambda: not self.sounding(), 10)
+        time.sleep(3)
+        self.d.sh(f"am start -n {PKG}/.MainActivity")
+        until("the sound to return", self.sounding, 15)
+        until("the puzzle", self.in_front, 10)
+
+    def test_updated_while_ringing(self):
+        """Installing an update doesn't end the alarm, and a set alarm stays set."""
+        self.ringing_at_seven()
+        old = self.pid()
+        self.d.install(PHONE_APK)
+        until("a new start", lambda: self.pid() not in ("", old), 20)
+        until("the sound to return", self.sounding, 20)
+
+    def test_restarted_while_ringing(self):
+        """Restarting a PIN-locked phone doesn't end the alarm; it returns before the PIN is entered."""
+        d = self.d
+        self.ringing_at_seven()
+        try:
+            d.sh("locksettings set-pin 1234")
+            self.reboot()
+            until("the sound to return", self.sounding, 60)
+            assert "RUNNING_LOCKED" in d.sh("dumpsys user | grep -m1 State:"), "the phone was already unlocked, so this proved nothing"
+        finally:
+            d.sh("input keyevent 224; locksettings clear --old 1234")
+            prepare(d)
+
+    def test_switched_off_at_alarm_time(self):
+        """An alarm that came due while the phone was off rings as soon as it is back on."""
+        self.alarm_at_seven()
+        self.clock(6, 59, 57)
+        self.reboot()
+        now = self.d.sh("date +%H:%M")
+        assert now >= "07:00", f"the emulator's clock went back to {now}, so this proved nothing"
+        until("the missed alarm", self.sounding, 60)
+        prepare(self.d)
+
+    def run(self):
+        d = self.d
+        d.sh(f"pm uninstall {PKG}")
+        d.install(PHONE_APK)
+        for name in [n for n in vars(Restarts) if n.startswith("test_")]:
+            began, error = time.time(), None
+            try:
+                getattr(self, name)()
+            except Exception as e:  # keep going: the other tests still tell us something
+                error = str(e) or repr(e)
+                d.evidence(name)
+            report("restarts: " + name[5:].replace("_", " "), error, time.time() - began)
+        d.sh(f"pm clear {PKG}")
+
+
+# --- Real devices ---------------------------------------------------------------------------------------------------
+
+def real_devices():
+    listed = subprocess.check_output([f"{SDK}/platform-tools/adb.exe", "devices"], text=True, stdin=subprocess.DEVNULL)
+    devices = [Device(s) for s in re.findall(r"^(\S+)\tdevice", listed, re.M) if not s.startswith("emulator")]
+    kinds = {("watch" if "watch" in d.sh("getprop ro.build.characteristics") else "phone"): d for d in devices}
+    if set(kinds) != {"phone", "watch"}:
+        sys.exit(f"Need your phone and watch connected to adb; found: {', '.join(kinds) or 'nothing'}.")
+    phone, watch = kinds["phone"], kinds["watch"]
+
+    def planned():
+        return set(re.findall(r'name="(\d+)"', phone.sh(f"run-as {PKG} cat /data/user_de/0/{PKG}/shared_prefs/due.xml")))
+
+    def sevens():
+        return sum(n[0] == "7:00 AM" for n in watch.nodes())
+
+    def step(name, work):
+        began = time.time()
+        try:
+            work()
+            report("devices: " + name, None, time.time() - began)
+            return True
+        except AssertionError as e:
+            report("devices: " + name, f"{e}. Look in the app for a leftover 7:00 AM alarm", time.time() - began)
+
+    watch.sh(f"input keyevent 224; am force-stop {PKG}; am start -W -n {PKG}/dev.getup.watch.WatchActivity")
+    until("the watch app", lambda: watch.shows("Alarms"), 15)
+    if sevens():
+        sys.exit("You have a 7:00 AM alarm yourself, which this test could confuse with its own. Nothing was changed.")
+    before = planned()
+
+    def add():
+        watch.tap("Add alarm")
+        for _ in range(3):
+            button = next((t for t in ("Confirm", "Next") if watch.shows(t)), None)
+            if not button:
+                break
+            watch.tap(button)
+        watch.tap("Save")
+        until("the phone to set it", lambda: len(planned() - before) == 1, 12)
+        until("the watch to list it", lambda: sevens() == 1, 10)
+
+    def delete():
+        assert sevens() == 1, "can't tell which alarm is the test's"
+        watch.tap("7:00 AM")
+        watch.sh("sleep 1; for i in 1 2 3 4 5; do input swipe 240 380 240 80 120; done; sleep 1")
+        _, _, l, t, r, b = until("Delete", lambda: next((n for n in watch.nodes() if n[0] == "Delete"), None), 10)
+        spot = f"input tap {(int(l) + int(r)) // 2} {(int(t) + int(b)) // 2}"
+        watch.sh(f"{spot}; sleep 0.7; {spot}")
+        until("the phone to drop it", lambda: planned() == before, 12)
+
+    if step("an alarm added on the watch is set on the phone", add):
+        step("deleting it on the watch removes it from the phone", delete)
+
+
+# --- All together ---------------------------------------------------------------------------------------------------
+
+def gradle(*tasks):
+    r = subprocess.run(["./gradlew", "--continue", "-q", *tasks], cwd=ROOT, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+    return r.returncode, r.stdout.strip()
+
+
+def logic_and_build():
+    began = time.time()
+    code, out = gradle(":core:test", ":app:lintDebug", ":wear:lintDebug", ":app:assembleDebug", ":wear:assembleDebug",
+                       ":app:assembleDebugAndroidTest", ":wear:assembleDebugAndroidTest")
+    count = sum(int(re.search(r'tests="(\d+)"', open(f).read())[1]) for f in glob.glob(f"{ROOT}/core/build/test-results/test/*.xml"))
+    if code:
+        print(out)
+    report(f"logic: {count} tests, and both apps build cleanly", "see above" if code else None, time.time() - began)
+    return code == 0
+
+
+def main():
+    global ZONE
+    from zoneinfo import ZoneInfo
+    ZONE = ZoneInfo("America/New_York")
+    args = set(sys.argv[1:])
+    if args - {"--fast", "--keep", "--devices"}:
+        sys.exit(__doc__)
+    os.makedirs(f"{ROOT}/build", exist_ok=True)
+    only_one = open(f"{ROOT}/build/check.lock", "w")
+    try:
+        fcntl.flock(only_one, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        sys.exit("Another ./check is still running.")  # they would share, and close, the same emulators
+    began = time.time()
+    if "--devices" in args:
+        real_devices()
+    elif "--fast" in args:
+        logic_and_build()
+    else:
+        for old in glob.glob(f"{OUT}/*"):
+            os.remove(old)
+        started = []
+        with ThreadPoolExecutor(4) as pool:
+            build = pool.submit(logic_and_build)
+
+            def lane(port, work):
+                try:
+                    d, ours = start_emulator(port)
+                    if ours:
+                        started.append(d)
+                    if build.result():
+                        prepare(d)
+                        work(d)
+                except Exception as e:
+                    report(f"emulator {port}", str(e) or repr(e))
+
+            def alarms_and_watch(d):
+                instrument(d, "alarms", PHONE_APK, PHONE_TESTS, f"{PKG}.AlarmsTest")
+                instrument(d, "watch", WATCH_APK, WATCH_TESTS)
+
+            lanes = [
+                pool.submit(lane, PORTS[0], lambda d: instrument(d, "ringing", PHONE_APK, PHONE_TESTS, f"{PKG}.RingingTest")),
+                pool.submit(lane, PORTS[1], alarms_and_watch),
+                pool.submit(lane, PORTS[2], lambda d: Restarts(d).run()),
+            ]
+            for l in lanes:
+                l.result()
+        if "--keep" not in args:
+            for d in started:
+                d.adb("emu", "kill")
+    failed = [n for n, e in results if e]
+    print(f"\n{len(results) - len(failed)} passed, {len(failed)} failed in {time.time() - began:.0f} s")
+    if failed:
+        print("Failed:", *failed, sep="\n  ")
+        print("Screenshots and logs are in build/check")
+    sys.exit(1 if failed else 0)
+
+
+main()
