@@ -127,19 +127,34 @@ class StayUpTest {
 class AlarmSyncTest {
     private val a = WatchAlarm(3, 6, 30, 0b0011111, true)
     @Test fun listSurvivesTheTrip() {
-        val all = listOf(a, WatchAlarm(4, 23, 59, 0, false))
+        val all = listOf(a, WatchAlarm(4, 23, 59, 0, false), a.copy(id = 5, group = "Work; early, 100% +é 🌅"))
         assertEquals(all, WatchAlarm.decodeAll(WatchAlarm.encodeAll(all)))
         assertEquals(emptyList(), WatchAlarm.decodeAll(""))
     }
     @Test fun editsSurviveTheTrip() {
-        for (e in listOf(WatchEdit.Save(7, a), WatchEdit.Delete(8, 3))) assertEquals(e, WatchEdit.decode(e.encode()))
+        for (e in listOf(WatchEdit.Save(7, a), WatchEdit.Delete(8, 3), WatchEdit.Save(9, a.copy(group = "Early shift")), WatchEdit.Group(10, "Early shift", true), WatchEdit.Group(11, "a;b,c", false))) assertEquals(e, WatchEdit.decode(e.encode()))
         val r = WatchEdit.Reply(7, WatchEdit.Result.RINGING)
         assertEquals(r, WatchEdit.decodeReply(r.encode()))
     }
     @Test fun nonsenseIsRefused() {
-        for (t in listOf("", "1 save 3,24,0,0,1", "1 save 3,6,60,0,1", "1 save 3,6,0,128,1", "1 save x", "1 drop 3", "1 delete x"))
+        for (t in listOf("", "1 save 3,24,0,0,1", "1 save 3,6,60,0,1", "1 save 3,6,0,128,1", "1 save x", "1 drop 3", "1 delete x", "1 group-on ", "1 group-on %zz", "1 save 3,6,0,0,1,a,b", "1 save 3,6,0,0,1,"))
             assertNull(WatchEdit.decode(t), t)
         assertNull(WatchEdit.decodeReply("1 MAYBE"))
+    }
+}
+
+class GroupsTest {
+    @Test fun namesAreTidied() {
+        assertEquals("Early shift", Groups.clean("  Early   shift "))
+        assertNull(Groups.clean("   "))
+        assertEquals("Work", Groups.clean("work", listOf("Home", "Work")))
+        assertEquals(Groups.MAX_LENGTH, Groups.clean("x".repeat(99))!!.length)
+    }
+    @Test fun summaries() = assertEquals(listOf("Off", "1 of 2 on", "All on", "On"), listOf(Groups.summary(0, 2), Groups.summary(1, 2), Groups.summary(2, 2), Groups.summary(1, 1)))
+    @Test fun looseAlarmsComeFirstThenGroupsByName() {
+        val (loose, groups) = Groups.arrange(listOf("7 work", "8", "9 Gym", "10 work")) { it.substringAfter(" ", "").ifEmpty { null } }
+        assertEquals(listOf("8"), loose)
+        assertEquals(listOf("Gym" to listOf("9 Gym"), "work" to listOf("7 work", "10 work")), groups)
     }
 }
 

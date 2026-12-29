@@ -46,6 +46,7 @@ class WatchScreensTest {
                 alarms = when (e) {
                     is WatchEdit.Save -> alarms!!.filter { it.id != e.alarm.id } + if (e.alarm.id == 0L) e.alarm.copy(id = 50) else e.alarm
                     is WatchEdit.Delete -> alarms!!.filter { it.id != e.id }
+                    is WatchEdit.Group -> alarms!!.map { if (it.group == e.name) it.copy(enabled = e.on) else it }
                 }
                 onAlarms(WatchAlarm.encodeAll(alarms!!))
             }
@@ -81,6 +82,23 @@ class WatchScreensTest {
         screen.waitForIdle()
         assertEquals(seven.copy(enabled = false), (phone.edits.single() as WatchEdit.Save).alarm)
         screen.onNodeWithContentDescription("Alarm on").assertIsOff()
+    }
+
+    @Test fun switchingAGroup() {
+        val phone = open(seven, seven.copy(id = 2, hour = 6, group = "Gym"), seven.copy(id = 3, hour = 8, group = "Gym", enabled = false))
+        shows("Gym"); shows("1 of 2 on")
+        tap("Gym")
+        val e = phone.edits.single() as WatchEdit.Group
+        assertEquals("Gym" to false, e.name to e.on)
+        shows("Off")
+        tap("Gym")
+        shows("All on")
+    }
+
+    @Test fun editingKeepsTheGroup() {
+        val phone = open(seven.copy(group = "Gym"))
+        tap("7:00 AM"); tap("Friday"); tap("Save")
+        assertEquals(seven.copy(days = 0b0001111, group = "Gym"), (phone.edits.single() as WatchEdit.Save).alarm)
     }
 
     @Test fun addingAnAlarm() {

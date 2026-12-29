@@ -27,6 +27,7 @@ import com.google.android.gms.wearable.DataMapItem
 import com.google.android.gms.wearable.MessageClient
 import com.google.android.gms.wearable.Wearable
 import com.carykees.dawnstep.core.Days
+import com.carykees.dawnstep.core.Groups
 import com.carykees.dawnstep.core.WatchAlarm
 import com.carykees.dawnstep.core.WatchEdit
 import com.carykees.dawnstep.core.WatchProtocol
@@ -197,6 +198,7 @@ private fun Root(phone: PhoneAlarms) {
             onAdd = { problem = null; draft = WatchAlarm(0, 7, 0, 0, true); screen = Screen.TIME },
             onEdit = { problem = null; draft = it; screen = Screen.EDIT },
             onToggle = { a, on -> send { WatchEdit.Save(it, a.copy(enabled = on)) } },
+            onGroup = { name, on -> send { WatchEdit.Group(it, name, on) } },
         )
     }
 }
@@ -210,7 +212,7 @@ private fun Problem(text: String) = Text(
 @Composable
 private fun ListScreen(
     phone: PhoneAlarms, busy: Boolean, problem: String?,
-    onAdd: () -> Unit, onEdit: (WatchAlarm) -> Unit, onToggle: (WatchAlarm, Boolean) -> Unit,
+    onAdd: () -> Unit, onEdit: (WatchAlarm) -> Unit, onToggle: (WatchAlarm, Boolean) -> Unit, onGroup: (String, Boolean) -> Unit,
 ) {
     val list = rememberScalingLazyListState()
     ScreenScaffold(scrollState = list) { pad ->
@@ -221,12 +223,24 @@ private fun ListScreen(
             val alarms = phone.alarms
             if (alarms == null) item { Text("Open the app on your phone once to see alarms here.", textAlign = TextAlign.Center) }
             else if (alarms.isEmpty()) item { Text("No alarms yet") }
-            items(alarms.orEmpty(), key = { it.id }) { a ->
+            val (loose, groups) = Groups.arrange(alarms.orEmpty()) { it.group }
+            fun rows(list: List<WatchAlarm>) = items(list, key = { it.id }) { a ->
                 SplitSwitchButton(
                     checked = a.enabled, onCheckedChange = { onToggle(a, it) }, toggleContentDescription = "Alarm on",
                     onContainerClick = { onEdit(a) }, modifier = Modifier.fillMaxWidth(), enabled = !busy,
                     secondaryLabel = { Text(days(a.days), maxLines = 1) },
                 ) { Text(time(a), style = MaterialTheme.typography.titleLarge) }
+            }
+            rows(loose)
+            for ((name, members) in groups) {
+                val on = members.count { it.enabled }
+                item(key = name) {
+                    SwitchButton(
+                        on > 0, { onGroup(name, it) }, Modifier.fillMaxWidth().padding(top = 8.dp), enabled = !busy,
+                        secondaryLabel = { Text(Groups.summary(on, members.size)) },
+                    ) { Text(name, maxLines = 2) }
+                }
+                rows(members)
             }
             if (alarms != null) item { FilledTonalButton(onAdd, Modifier.fillMaxWidth(), enabled = !busy) { Text("Add alarm") } }
         }

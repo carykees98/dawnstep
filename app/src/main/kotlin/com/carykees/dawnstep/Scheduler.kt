@@ -40,7 +40,7 @@ class Scheduler(private val app: App) {
     }
 
     suspend fun save(alarm: Alarm) = lock.withLock {
-        val inserted = dao.save(alarm)
+        val inserted = dao.save(alarm.copy(paused = alarm.paused && !alarm.enabled))
         schedule(if (alarm.id == 0L) alarm.copy(id = inserted) else alarm)
     }
 
@@ -49,7 +49,28 @@ class Scheduler(private val app: App) {
         schedule(alarm.copy(enabled = on))
     }
 
-    suspend fun delete(id: Long) = lock.withLock { cancel(id); dao.delete(id) }
+    suspend fun delete(ids: Collection<Long>) = lock.withLock { ids.forEach(::cancel); dao.delete(ids) }
+    suspend fun delete(id: Long) = delete(listOf(id))
+
+    /** Moves alarms into a group, or out of any when [group] is null. Doesn't switch them on or off. */
+    suspend fun setGroup(ids: Collection<Long>, group: String?) = lock.withLock { dao.setGroup(ids, group) }
+
+    /**
+     * Switches a group's alarms, so that an alarm shown as on always rings.
+     * Switching it back on restores the alarms that were on before, or all of them if none is known to have been.
+     * Returns false if there is no such group.
+     */
+    suspend fun setGroupEnabled(group: String, on: Boolean): Boolean = lock.withLock {
+        val before = dao.inGroup(group)
+        val restore = before.any { it.paused }
+        val after = before.map {
+            if (on) it.copy(enabled = it.enabled || it.paused || !restore, paused = false)
+            else it.copy(enabled = false, paused = it.enabled)
+        }
+        dao.saveAll(after)
+        after.forEach(::schedule)
+        after.isNotEmpty()
+    }
 
     /** The alarm has begun ringing: line up its next day, or switch it off if it rings once. */
     suspend fun onFired(alarm: Alarm) = lock.withLock {

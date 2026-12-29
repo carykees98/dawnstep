@@ -16,7 +16,7 @@ object WatchLink {
     /** Shares the alarms with the watch. The system delivers them later if it is out of reach now. */
     fun publish(context: Context, alarms: List<Alarm>) {
         try {
-            val list = alarms.map { WatchAlarm(it.id, it.hour, it.minute, it.days, it.enabled) }
+            val list = alarms.map { WatchAlarm(it.id, it.hour, it.minute, it.days, it.enabled, it.group) }
             val request = PutDataMapRequest.create(WatchProtocol.ALARMS)
             request.dataMap.putString(WatchProtocol.ALARMS_KEY, WatchAlarm.encodeAll(list))
             Wearable.getDataClient(context).putDataItem(request.asPutDataRequest().setUrgent())
@@ -75,6 +75,7 @@ internal suspend fun applyWatchEdit(app: App, edit: WatchEdit): WatchEdit.Result
     try {
         when (edit) {
             is WatchEdit.Delete -> app.scheduler.delete(edit.id)
+            is WatchEdit.Group -> if (!app.scheduler.setGroupEnabled(edit.name, edit.on)) return WatchEdit.Result.FAILED
             is WatchEdit.Save -> {
                 val a = edit.alarm
                 // An alarm deleted on the phone meanwhile must not come back.

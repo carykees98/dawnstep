@@ -1,8 +1,11 @@
 package com.carykees.dawnstep
 
+import android.database.sqlite.SQLiteDatabase
 import android.graphics.Point
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.uiautomator.By
+import androidx.test.uiautomator.Direction
+import androidx.test.uiautomator.Until
 import com.carykees.dawnstep.core.Difficulty
 import com.carykees.dawnstep.core.PuzzleType
 import com.carykees.dawnstep.core.WatchAlarm
@@ -79,6 +82,7 @@ class AlarmsTest : Phone() {
         save(Alarm())
         openApp()
         tap("7:00")
+        find(By.scrollable(true).hasDescendant(By.text("Alarm sound"))).scrollUntil(Direction.DOWN, Until.findObject(By.text("Delete alarm")))
         tap("Delete alarm")
         shows("No alarms")
         until("Android to forget the alarm") { next() == null }
@@ -117,6 +121,115 @@ class AlarmsTest : Phone() {
         }
     }
 
+    // region Several at once, and groups
+
+    private fun hold(text: String) = find(By.text(text)).longClick()
+    private fun hours(on: Boolean = true) = alarms().filter { it.enabled == on }.map { it.hour }.sorted()
+    private fun groupSwitch(name: String) = find(By.desc("Group $name")).click()
+
+    @Test fun deletingSeveral() {
+        for (h in 6..8) save(Alarm(hour = h))
+        openApp()
+        hold("6:00")
+        shows("1 selected")
+        tap("8:00")
+        shows("2 selected")
+        tap("Delete")
+        shows("Delete 2 alarms?")
+        assertEquals("Nothing goes before it is confirmed", 3, alarms().size)
+        ui.wait(Until.findObjects(By.text("Delete")), 5_000).maxBy { it.visibleBounds.right - it.visibleBounds.top }.click()
+        until("two alarms to go") { alarms().map { it.hour } == listOf(7) }
+        until("Android to forget them") { next()?.toInstant() == expected(7, 0, 0) }
+        shows("Alarm in")
+    }
+
+    @Test fun selectingAllAndBackingOut() {
+        for (h in 6..8) save(Alarm(hour = h))
+        openApp()
+        tap("Select alarms")
+        tap("Select all")
+        shows("3 selected")
+        tap("Select none")
+        shows("Select alarms")
+        tap("7:00") // picks it, rather than opening it
+        shows("1 selected")
+        ui.pressBack()
+        shows("Alarm in")
+        assertEquals(listOf(6, 7, 8), hours())
+    }
+
+    @Test fun makingAGroupAndSwitchingIt() {
+        for (h in 6..8) save(Alarm(hour = h, enabled = h != 7))
+        openApp()
+        hold("6:00"); tap("7:00")
+        tap("Group")
+        find(By.clazz("android.widget.EditText")).text = " Work "
+        tap("Save")
+        shows("1 of 2 on")
+        assertEquals(listOf("Work", "Work", null), alarms().sortedBy { it.hour }.map { it.group })
+        groupSwitch("Work")
+        until("only the alarm outside the group to be on") { hours() == listOf(8) }
+        until("Android to forget the group's alarm") { next()?.toInstant() == expected(8, 0, 0) }
+        shows("Off")
+        groupSwitch("Work")
+        until("only the alarm that was on before to be back") { hours() == listOf(6, 8) }
+        until("Android to know it") { next()?.toInstant() == minOf(expected(6, 0, 0), expected(8, 0, 0)) }
+    }
+
+    @Test fun aGroupThatWasAllOffTurnsAllOn() {
+        for (h in 6..7) save(Alarm(hour = h, enabled = false, group = "Work"))
+        runBlocking { assertTrue(app.scheduler.setGroupEnabled("Work", true)) }
+        assertEquals(listOf(6, 7), hours())
+        assertEquals(minOf(expected(6, 0, 0), expected(7, 0, 0)), next()?.toInstant())
+    }
+
+    /** An alarm shown as on must ring, whatever its group did before. */
+    @Test fun oneAlarmCanBeOnInAGroupThatIsOff() = runBlocking {
+        for (h in 6..7) save(Alarm(hour = h, group = "Work"))
+        app.scheduler.setGroupEnabled("Work", false)
+        assertNull(next())
+        app.scheduler.setEnabled(alarms().first { it.hour == 7 }, true)
+        assertEquals(expected(7, 0, 0), next()?.toInstant())
+        app.scheduler.setGroupEnabled("Work", false)
+        app.scheduler.setGroupEnabled("Work", true)
+        assertEquals("Back to how it was when last switched off", listOf(7), hours())
+    }
+
+    @Test fun choosingAGroupWhileEditingAndLeavingIt() {
+        save(Alarm(hour = 6, group = "Work")); save(Alarm(hour = 7))
+        openApp()
+        tap("7:00")
+        tap("None")
+        tap("Work")
+        ui.wait(Until.findObjects(By.text("Save")), 5_000).minBy { it.visibleBounds.top }.click()
+        find(By.text("Save")).click()
+        shows("All on")
+        tap("Work") // picks the whole group
+        shows("2 selected")
+        tap("Group")
+        tap("No group")
+        until("the group to be gone") { alarms().all { it.group == null } }
+        assertEquals(listOf(6, 7), hours())
+    }
+
+    @Test fun anUpdateKeepsAlarmsFromTheFirstVersion() {
+        val name = "old.db"
+        context.deleteDatabase(name)
+        SQLiteDatabase.openOrCreateDatabase(context.getDatabasePath(name).also { it.parentFile!!.mkdirs() }, null).use {
+            it.execSQL("CREATE TABLE alarms (id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, hour INTEGER NOT NULL, minute INTEGER NOT NULL, days INTEGER NOT NULL, enabled INTEGER NOT NULL, puzzle TEXT NOT NULL, difficulty TEXT NOT NULL, sound TEXT)")
+            it.execSQL("INSERT INTO alarms VALUES (4, 7, 5, 31, 1, 'MEMORY', 'HARD', 'content://some/sound')")
+            it.version = 1
+        }
+        val db = Db.open(context, name)
+        try {
+            assertEquals(listOf(Alarm(4, 7, 5, 31, true, PuzzleType.MEMORY, Difficulty.HARD, "content://some/sound")), runBlocking { db.alarms().all() })
+        } finally {
+            db.close(); context.deleteDatabase(name)
+        }
+    }
+
+    // endregion
+
     // region Asked by the watch
 
     private fun watch(edit: WatchEdit) = runBlocking { applyWatchEdit(app, edit) }
@@ -142,6 +255,15 @@ class AlarmsTest : Phone() {
         assertTrue(alarms().isEmpty())
     }
 
+    @Test fun watchSwitchesAGroup() {
+        save(Alarm(hour = 6, group = "Work"))
+        assertEquals(WatchEdit.Result.OK, watch(WatchEdit.Group(1, "Work", false)))
+        assertNull(next())
+        assertEquals(WatchEdit.Result.OK, watch(WatchEdit.Group(2, "Work", true)))
+        assertEquals(expected(6, 0, 0), next()?.toInstant())
+        assertEquals(WatchEdit.Result.FAILED, watch(WatchEdit.Group(3, "Gone", true)))
+    }
+
     @Test fun watchCannotReviveADeletedAlarm() {
         assertEquals(WatchEdit.Result.FAILED, watch(WatchEdit.Save(1, WatchAlarm(99_999, 7, 0, 0, true))))
         assertTrue(alarms().isEmpty())
@@ -150,6 +272,7 @@ class AlarmsTest : Phone() {
     @Test fun watchIsNoWayOutOfARingingAlarm() {
         val a = ring()
         assertEquals(WatchEdit.Result.RINGING, watch(WatchEdit.Delete(1, a.id)))
+        assertEquals(WatchEdit.Result.RINGING, watch(WatchEdit.Group(2, "Work", false)))
         assertRinging()
         assertEquals(1, alarms().size)
     }

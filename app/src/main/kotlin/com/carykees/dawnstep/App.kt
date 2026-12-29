@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.content.Context
+import androidx.room.ColumnInfo
 import androidx.room.Dao
 import androidx.room.Database
 import androidx.room.Entity
@@ -12,6 +13,8 @@ import androidx.room.Query
 import androidx.room.Room
 import androidx.room.RoomDatabase
 import androidx.room.Upsert
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 import com.carykees.dawnstep.core.Challenge
 import com.carykees.dawnstep.core.Difficulty
 import com.carykees.dawnstep.core.PuzzleType
@@ -32,6 +35,10 @@ data class Alarm(
     val difficulty: Difficulty = Difficulty.MEDIUM,
     /** null means the phone's default alarm sound. */
     val sound: String? = null,
+    /** The name of the group it is in. */
+    @ColumnInfo(name = "group_name") val group: String? = null,
+    /** Was on when its group was switched off, so the group's switch turns it back on. It doesn't ring meanwhile. */
+    @ColumnInfo(defaultValue = "0") val paused: Boolean = false,
 ) {
     val challenge get() = Challenge(puzzle, difficulty)
 }
@@ -42,19 +49,34 @@ interface AlarmDao {
     @Query("SELECT * FROM alarms") suspend fun all(): List<Alarm>
     @Query("SELECT * FROM alarms WHERE id = :id") suspend fun get(id: Long): Alarm?
     @Upsert suspend fun save(alarm: Alarm): Long
-    @Query("UPDATE alarms SET enabled = :on WHERE id = :id") suspend fun setEnabled(id: Long, on: Boolean)
-    @Query("DELETE FROM alarms WHERE id = :id") suspend fun delete(id: Long)
+    @Upsert suspend fun saveAll(alarms: List<Alarm>)
+    @Query("SELECT * FROM alarms WHERE group_name = :group") suspend fun inGroup(group: String): List<Alarm>
+    @Query("UPDATE alarms SET group_name = :group WHERE id IN (:ids)") suspend fun setGroup(ids: Collection<Long>, group: String?)
+    @Query("UPDATE alarms SET enabled = :on, paused = 0 WHERE id = :id") suspend fun setEnabled(id: Long, on: Boolean)
+    @Query("DELETE FROM alarms WHERE id IN (:ids)") suspend fun delete(ids: Collection<Long>)
 }
 
-@Database(entities = [Alarm::class], version = 1, exportSchema = false)
+@Database(entities = [Alarm::class], version = 2, exportSchema = false)
 abstract class Db : RoomDatabase() {
     abstract fun alarms(): AlarmDao
+
+    companion object {
+        /** Opens the alarms, first bringing those of an older version up to date. They must never be lost to an update. */
+        fun open(context: Context, name: String) = Room.databaseBuilder(context, Db::class.java, name).addMigrations(GROUPS).build()
+
+        private val GROUPS = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE alarms ADD COLUMN group_name TEXT")
+                db.execSQL("ALTER TABLE alarms ADD COLUMN paused INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+    }
 }
 
 class App : Application() {
     /** Storage readable before the first unlock after a reboot, so overnight restarts don't lose alarms. */
     val early: Context by lazy { createDeviceProtectedStorageContext() }
-    val db: Db by lazy { Room.databaseBuilder(early, Db::class.java, "alarms.db").build() }
+    val db: Db by lazy { Db.open(early, "alarms.db") }
     val scheduler by lazy { Scheduler(this) }
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 

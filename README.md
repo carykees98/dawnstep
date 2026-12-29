@@ -28,6 +28,12 @@ I built it for my own phone and watch: a Galaxy S24 Ultra and a Galaxy Watch 7. 
 5. **Stay up.** For the next 15 minutes the watch checks that you keep moving. If you lie still for about five minutes, the
    alarm starts over.
 
+## Groups
+
+Hold an alarm, or tap the tick at the top, to select several. You can then delete them together, or put them in a group with its own
+switch. Switching a group off turns its alarms off. Switching it back on restores the ones that were on. An alarm that's shown as on
+always rings, whatever group it's in.
+
 ## What doesn't work as a way out
 
 - Back, Home, or turning the volume down
@@ -50,9 +56,9 @@ The watch app is optional. With it, the watch:
 - buzzes along with the alarm
 - confirms that your arm is moving as it does in a walk, so bouncing the phone in one hand doesn't count
 - checks that you stay up afterwards
-- lets you add and delete alarms, switch them on and off, and change their time and days
+- lets you add and delete alarms, switch them and their groups on and off, and change their time and days
 
-The puzzle and the sound are set on the phone. If the watch is off your wrist or out of reach, the phone decides alone.
+The puzzle, the sound and the groups are set on the phone. If the watch is off your wrist or out of reach, the phone decides alone.
 
 <br clear="right">
 

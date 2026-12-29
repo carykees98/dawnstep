@@ -17,7 +17,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -50,6 +52,7 @@ import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.repeatOnLifecycle
 import com.carykees.dawnstep.core.Days
 import com.carykees.dawnstep.core.Difficulty
+import com.carykees.dawnstep.core.Groups
 import com.carykees.dawnstep.core.PuzzleType
 import com.carykees.dawnstep.core.nextTrigger
 import java.time.Duration
@@ -109,6 +112,8 @@ private fun untilText(at: ZonedDateTime, now: ZonedDateTime): String {
 private fun puzzleText(a: Alarm) =
     if (a.puzzle == PuzzleType.MEMORY) "Walk and memory tiles" else "Walk and ${a.difficulty.name.lowercase()} math"
 
+private fun List<Alarm>.groupNames() = mapNotNull { it.group }.distinct().sortedBy { it.lowercase() }
+
 @Composable
 private fun Root() {
     val app = LocalContext.current.app
@@ -117,7 +122,7 @@ private fun Root() {
     var setup by remember { mutableStateOf(false) }
     val edit = editing
     when {
-        edit != null -> EditScreen(edit) { editing = null }
+        edit != null -> EditScreen(edit, alarms.orEmpty().groupNames()) { editing = null }
         setup -> SetupScreen { setup = false }
         else -> ListScreen(alarms, onEdit = { editing = it }, onSetup = { setup = true })
     }
@@ -131,44 +136,134 @@ private fun ListScreen(alarms: List<Alarm>?, onEdit: (Alarm) -> Unit, onSetup: (
     var now by remember { mutableStateOf(ZonedDateTime.now()) }
     LaunchedEffect(Unit) { while (true) { delay(5000); now = ZonedDateTime.now() } }
     val next = alarms.orEmpty().filter { it.enabled }.minOfOrNull { it.next(now) }
-    LazyColumn(
-        Modifier.fillMaxSize().safeDrawingPadding(), contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 32.dp),
-        verticalArrangement = Arrangement.spacedBy(10.dp),
-    ) {
-        item {
-            // The tall header keeps the list within reach of a thumb, as in Samsung's own apps.
-            Column(
-                Modifier.fillMaxWidth().height(230.dp), Arrangement.Center, Alignment.CenterHorizontally,
-            ) {
-                if (alarms != null) Text(
-                    if (next != null) untilText(next, now) else if (alarms.isEmpty()) "No alarms" else "All alarms are off",
-                    textAlign = TextAlign.Center,
-                    style = LocalTextStyle.current.copy(brush = accentText(), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium),
-                )
-                if (next != null) Text(
-                    next.format(DateTimeFormatter.ofPattern("EEE, MMM d, ")) + formatTime(context, next.hour, next.minute),
-                    Modifier.padding(top = 8.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+    // The alarms picked for deleting or grouping; null when not picking.
+    var picked by remember { mutableStateOf<Set<Long>?>(null) }
+    var grouping by remember { mutableStateOf(false) }
+    var deleting by remember { mutableStateOf(false) }
+    // Alarms can disappear meanwhile, as when deleted on the watch.
+    val chosen = picked?.let { ids -> alarms.orEmpty().filter { it.id in ids } }
+    BackHandler(picked != null) { picked = null }
+
+    @Composable
+    fun Entry(a: Alarm) = AlarmRow(
+        a, picked?.contains(a.id),
+        onClick = { picked = picked?.let { if (a.id in it) it - a.id else it + a.id } ?: return@AlarmRow onEdit(a) },
+        onHold = { picked = picked.orEmpty() + a.id },
+        onToggle = { on -> app.scope.launch { app.scheduler.setEnabled(a, on) } },
+    )
+    val (loose, groups) = Groups.arrange(alarms.orEmpty()) { it.group }
+    Column(Modifier.fillMaxSize().safeDrawingPadding()) {
+        LazyColumn(
+            Modifier.weight(1f), contentPadding = PaddingValues(12.dp, 0.dp, 12.dp, 32.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            item {
+                // The tall header keeps the list within reach of a thumb, as in Samsung's own apps.
+                Column(
+                    Modifier.fillMaxWidth().height(230.dp), Arrangement.Center, Alignment.CenterHorizontally,
+                ) {
+                    if (alarms != null) Text(
+                        if (chosen != null) (if (chosen.isEmpty()) "Select alarms" else "${chosen.size} selected")
+                        else if (next != null) untilText(next, now) else if (alarms.isEmpty()) "No alarms" else "All alarms are off",
+                        textAlign = TextAlign.Center,
+                        style = LocalTextStyle.current.copy(brush = accentText(), fontSize = 32.sp, lineHeight = 40.sp, fontWeight = FontWeight.Medium),
+                    )
+                    if (next != null && chosen == null) Text(
+                        next.format(DateTimeFormatter.ofPattern("EEE, MMM d, ")) + formatTime(context, next.hour, next.minute),
+                        Modifier.padding(top = 8.dp), fontSize = 15.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+            item {
+                Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), Arrangement.End, Alignment.CenterVertically) {
+                    if (chosen != null) {
+                        val all = chosen.size == alarms.orEmpty().size
+                        TextButton({ picked = if (all) emptySet() else alarms.orEmpty().map { it.id }.toSet() }) { Text(if (all) "Select none" else "Select all", fontSize = 16.sp) }
+                    } else {
+                        IconAction(R.drawable.ic_add, "Add alarm") { onEdit(Alarm()) }
+                        if (!alarms.isNullOrEmpty()) IconAction(R.drawable.ic_check, "Select alarms") { picked = emptySet() }
+                        IconAction(R.drawable.ic_settings, "Settings", onSetup)
+                    }
+                }
+            }
+            if (problems > 0 && chosen == null) item {
+                Group { GroupRow("Finish setting up", "$problems permission${if (problems == 1) "" else "s"} left. Alarms may not ring properly until then.", onSetup) }
+            }
+            items(loose, key = { it.id }) { a -> Group { Entry(a) } }
+            items(groups, key = { it.first }) { (name, members) ->
+                Group {
+                    val ids = members.map { it.id }.toSet()
+                    val on = members.count { it.enabled }
+                    val whole = picked?.containsAll(ids)
+                    GroupRow(name, Groups.summary(on, members.size), { picked = if (whole == true) picked.orEmpty() - ids else picked.orEmpty() + ids }) {
+                        val inLine = Modifier.offset(x = 6.dp) // with the alarms' own switches below
+                        if (whole != null) Checkbox(whole, null, inLine.minimumInteractiveComponentSize())
+                        else Switch(on > 0, { app.scope.launch { app.scheduler.setGroupEnabled(name, it) } }, inLine.semantics { contentDescription = "Group $name" })
+                    }
+                    for (a in members) { GroupDivider(); Entry(a) }
+                }
             }
         }
-        item {
-            Row(Modifier.fillMaxWidth(), Arrangement.End) {
-                IconAction(R.drawable.ic_add, "Add alarm") { onEdit(Alarm()) }
-                IconAction(R.drawable.ic_settings, "Settings", onSetup)
-            }
+        if (chosen != null) Row(Modifier.fillMaxWidth().padding(8.dp)) {
+            @Composable
+            fun Action(text: String, enabled: Boolean = true, onClick: () -> Unit) =
+                TextButton(onClick, Modifier.weight(1f).height(52.dp), enabled) { Text(text, fontSize = 17.sp, fontWeight = FontWeight.SemiBold) }
+            Action("Cancel") { picked = null }
+            Action("Group", chosen.isNotEmpty()) { grouping = true }
+            Action("Delete", chosen.isNotEmpty()) { deleting = true }
         }
-        if (problems > 0) item {
-            Group { GroupRow("Finish setting up", "$problems permission${if (problems == 1) "" else "s"} left. Alarms may not ring properly until then.", onSetup) }
-        }
-        items(alarms.orEmpty(), key = { it.id }) { a -> AlarmCard(a, { onEdit(a) }) { on -> app.scope.launch { app.scheduler.setEnabled(a, on) } } }
     }
+    if (grouping && chosen != null) GroupDialog(chosen.map { it.group }.distinct().singleOrNull(), chosen.any { it.group != null }, alarms.orEmpty().groupNames(), { grouping = false }) { name ->
+        app.scope.launch { app.scheduler.setGroup(chosen.map { it.id }, name) }
+        grouping = false; picked = null
+    }
+    if (deleting && chosen != null) AlertDialog(
+        { deleting = false },
+        confirmButton = {
+            TextButton({ app.scope.launch { app.scheduler.delete(chosen.map { it.id }) }; deleting = false; picked = null }) {
+                Text("Delete", color = MaterialTheme.colorScheme.error)
+            }
+        },
+        dismissButton = { TextButton({ deleting = false }) { Text("Keep") } },
+        title = { Text(if (chosen.size == 1) "Delete this alarm?" else "Delete ${chosen.size} alarms?") },
+    )
 }
 
+/** Asks for a group's name. [onPick] gets null for no group. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun AlarmCard(a: Alarm, onClick: () -> Unit, onToggle: (Boolean) -> Unit) = Group(Modifier.clip(RoundedCornerShape(26.dp)).clickable(onClick = onClick)) {
+private fun GroupDialog(current: String?, grouped: Boolean, existing: List<String>, onDismiss: () -> Unit, onPick: (String?) -> Unit) {
+    var typed by remember { mutableStateOf(current.orEmpty()) }
+    val name = Groups.clean(typed, existing)
+    AlertDialog(
+        onDismiss,
+        confirmButton = { TextButton({ onPick(name) }, enabled = name != null) { Text("Save") } },
+        dismissButton = {
+            if (grouped) TextButton({ onPick(null) }) { Text("No group") }
+            TextButton(onDismiss) { Text("Cancel") }
+        },
+        title = { Text("Group") },
+        text = {
+            Column {
+                OutlinedTextField(typed, { typed = it.take(Groups.MAX_LENGTH) }, Modifier.fillMaxWidth(), label = { Text("Group name") }, singleLine = true)
+                FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    for (g in existing) FilterChip(g == name, { typed = g }, { Text(g, Modifier.padding(vertical = 8.dp)) }, shape = CircleShape)
+                }
+            }
+        },
+    )
+}
+
+/** [picked] is null unless alarms are being picked; then a tick box takes the place of the switch. */
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun AlarmRow(a: Alarm, picked: Boolean?, onClick: () -> Unit, onHold: () -> Unit, onToggle: (Boolean) -> Unit) {
     val context = LocalContext.current
     val strong = MaterialTheme.colorScheme.onSurface.copy(alpha = if (a.enabled) 1f else 0.45f)
-    Row(Modifier.fillMaxWidth().padding(22.dp, 18.dp, 16.dp, 18.dp), verticalAlignment = Alignment.CenterVertically) {
+    Row(
+        Modifier.fillMaxWidth().combinedClickable(onClick = onClick, onLongClick = onHold, onLongClickLabel = "Select").padding(22.dp, 18.dp, 16.dp, 18.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
         Column(Modifier.weight(1f)) {
             val (digits, half) = formatTime(context, a.hour, a.minute).split(" ").let { it[0] to it.getOrNull(1) }
             Row {
@@ -187,17 +282,19 @@ private fun AlarmCard(a: Alarm, onClick: () -> Unit, onToggle: (Boolean) -> Unit
             )
         }
         Spacer(Modifier.width(14.dp))
-        Switch(a.enabled, onToggle)
+        if (picked != null) Checkbox(picked, null, Modifier.minimumInteractiveComponentSize()) else Switch(a.enabled, onToggle)
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun EditScreen(original: Alarm, onDone: () -> Unit) {
+private fun EditScreen(original: Alarm, groups: List<String>, onDone: () -> Unit) {
     val context = LocalContext.current
     val app = context.app
     val locale = LocalConfiguration.current.locales[0]
     var draft by remember { mutableStateOf(original) }
+    var grouping by remember { mutableStateOf(false) }
+    if (grouping) GroupDialog(draft.group, draft.group != null, groups, { grouping = false }) { draft = draft.copy(group = it); grouping = false }
     val is24 = remember { DateFormat.is24HourFormat(context) }
     BackHandler(onBack = onDone)
     val pickSound = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
@@ -261,6 +358,8 @@ private fun EditScreen(original: Alarm, onDone: () -> Unit) {
                             .putExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI, draft.sound?.toUri() ?: Settings.System.DEFAULT_ALARM_ALERT_URI),
                     )
                 })
+                GroupDivider()
+                GroupRow("Group", draft.group ?: "None", { grouping = true })
             }
             if (original.id != 0L) Group {
                 Text(
